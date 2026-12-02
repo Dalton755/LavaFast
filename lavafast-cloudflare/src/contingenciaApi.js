@@ -19,6 +19,8 @@ const cargoAdmin=c=>["C&O","ADMIN","ADMINISTRADOR"].includes(cargoNormalizado(c)
 const role=c=>cargoAdmin(c)?"CO":cargoNormalizado(c)==="ANALISTA"?"ANALISTA":"OPERACAO";
 const isAdmin=u=>Boolean(u&&cargoAdmin(u.cargo));
 const isManager=u=>isAdmin(u)||role(u?.cargo)==="ANALISTA";
+// Atribuicao das duas unidades nao concede privilegios administrativos.
+const allStores=u=>isManager(u)||u?.loja_codigo==="TODAS";
 const sameOrigin=r=>r.headers.get("Origin")===new URL(r.url).origin;
 const cookie=(token,maxAge)=>COOKIE+"="+token+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age="+maxAge;
 const validName=n=>typeof n==="string"&&n.trim().length>=3&&n.trim().length<=120;
@@ -164,7 +166,7 @@ async function employeeCreate(r,env,u){
  let b;try{b=await body(r,2500);}catch{return response({erro:"Dados invalidos."},400);}
  const cpf=cpfLimpo(b.cpf),nome=b.nome?.trim(),cargo=b.cargo?.trim(),loja=b.loja_codigo,pwd=b.senha_temporaria;
  if(!cpf||!validName(nome)||!validCargo(cargo)||!validPassword(pwd)||
- ![...LOJAS,"TODAS"].includes(loja)||(role(cargo)==="OPERACAO"&&loja==="TODAS"))
+ ![...LOJAS,"TODAS"].includes(loja))
   return response({erro:"Informe CPF, nome, cargo, loja e senha temporaria de 12+ caracteres."},400);
  const cpfHmac=await hmac(env.CT_AUTH_PEPPER,cpf);
  const existente=await env.DB.prepare("SELECT id FROM ct_funcionarios WHERE cpf_hmac=?").bind(cpfHmac).first();
@@ -195,7 +197,7 @@ async function employeeEdit(r,env,u){
  let b;try{b=await body(r,1800);}catch{return response({erro:"Dados invalidos."},400);}
  const id=b?.id,nome=b?.nome?.trim(),cargo=b?.cargo?.trim(),loja=b?.loja_codigo;
  if(typeof id!=="string"||id.length>64||!validName(nome)||!validCargo(cargo)||
-   ![...LOJAS,"TODAS"].includes(loja)||(role(cargo)==="OPERACAO"&&loja==="TODAS"))
+   ![...LOJAS,"TODAS"].includes(loja))
   return response({erro:"Informe nome, cargo e loja validos."},400);
  // Evita bloqueio ou mudanca silenciosa do proprio administrador.
  if(id===u.id)return response({erro:"Para alterar sua propria conta, solicite outro C&O."},403);
@@ -231,7 +233,7 @@ async function employeeResetPassword(r,env,u){
 function store(url,u){
  const requested=url.searchParams.get("loja")||"";
  if(requested&&!LOJAS.includes(requested))return {erro:response({erro:"Loja invalida."},400)};
- if(!isManager(u)){
+ if(!allStores(u)){
   if(!LOJAS.includes(u.loja_codigo))return {erro:response({erro:"Sua loja ainda nao esta habilitada."},403)};
   if(requested&&requested!==u.loja_codigo)return {erro:response({erro:"Sem acesso a essa loja."},403)};
   return {code:u.loja_codigo};
@@ -294,7 +296,7 @@ function cardFields(b,u){
  const loja=b.loja_codigo,tipo=String(b.tipo_lavagem||"Nao informado").trim(),obs=String(b.observacao||"").trim();
  if(!/^\d{5,14}$/.test(numero)||!/^[A-Z]{3}\d[A-Z0-9]\d{2}$/.test(placa)||!LOJAS.includes(loja)||
  !tipo||tipo.length>100||obs.length>300)return {erro:"SL, placa, loja ou tipo invalidos."};
- if(u&&!isManager(u)&&u.loja_codigo!==loja)return {erro:"Sem permissao para esta loja.",status:403};
+ if(u&&!allStores(u)&&u.loja_codigo!==loja)return {erro:"Sem permissao para esta loja.",status:403};
  return {numero,placa,loja,tipo,obs};
 }
 async function saveCard(env,c,origem,user=null,msgId=null,receivedAt=null){
@@ -359,7 +361,7 @@ async function importEmail(r,env,u,relay=false,inboundWorker=false){
    return response({erro:"A agencia no email nao pertence a loja escolhida."},422);
  }
  if(!LOJAS.includes(loja))return response({erro:"Loja invalida."},400);
- if(u&&!isManager(u)&&loja!==u.loja_codigo)return response({erro:"Sem acesso a loja."},403);
+ if(u&&!allStores(u)&&loja!==u.loja_codigo)return response({erro:"Sem acesso a loja."},403);
  const vehicles=extraido.veiculos;
  if(!vehicles.length)return response({erro:"Nenhuma SL com placa reconhecida."},422);
  const msgId=relay||inboundWorker?b.message_id:null;
@@ -425,7 +427,7 @@ async function statusGmail(env,u){
 async function finalize(r,env,u,id){
  if(!sameOrigin(r))return response({erro:"Origem nao autorizada."},403);
  if(!/^[0-9a-f-]{36}$/.test(id))return response({erro:"Identificador invalido."},400);
- const loja=isManager(u)?"":u.loja_codigo,dt=now();
+ const loja=allStores(u)?"":u.loja_codigo,dt=now();
  const result=await env.DB.prepare("UPDATE ct_solicitacoes SET status='CONCLUIDO',finalizada_em=?,finalizada_por=?,atualizado_em=? WHERE id=? AND status='SOLICITACAO' AND (?='' OR loja_codigo=?)").bind(dt,u.id,dt,id,loja,loja).run();
  if(result.meta?.changes!==1)return response({erro:"Ja concluido, nao encontrado ou sem permissao."},409);
  await audit(env,"FINALIZAR_LAVAGEM",u.id,id);
@@ -434,7 +436,7 @@ async function finalize(r,env,u,id){
 async function reopen(r,env,u,id){
  if(!sameOrigin(r))return response({erro:"Origem nao autorizada."},403);
  if(!/^[0-9a-f-]{36}$/.test(id))return response({erro:"Identificador invalido."},400);
- const loja=isManager(u)?"":u.loja_codigo,date=now();
+ const loja=allStores(u)?"":u.loja_codigo,date=now();
  const result=await env.DB.prepare("UPDATE ct_solicitacoes SET status='SOLICITACAO',finalizada_em=NULL,finalizada_por=NULL,atualizado_em=? WHERE id=? AND status='CONCLUIDO' AND (?='' OR loja_codigo=?)").bind(date,id,loja,loja).run();
  if(result.meta?.changes!==1)return response({erro:"Registro nao encontrado, sem acesso ou ja reaberto."},409);
  await audit(env,"REABRIR_LAVAGEM",u.id,id);

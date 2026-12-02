@@ -311,3 +311,32 @@ test("painel gerencial contabiliza por finalizacao, sem limite de 300 e respeita
   assert.equal((await call(p+"?loja=CENTRAL_PLAZA",e,"GET",null,op)).status,403);
  }finally{db.close();}
 });
+
+test("operador autorizado nas duas lojas trabalha em ambas sem ganhar acesso administrativo",async()=>{
+ const db=dbLocal();
+ try{
+  const {environment:e,cookie}=await admin(db);
+  const created=await call("/api/contingencia/funcionarios",e,"POST",{cpf:OPER_CPF,nome:"Operador duas lojas",cargo:"Lavador",loja_codigo:"TODAS",senha_temporaria:TEMP_PASSWORD},cookie);
+  assert.equal(created.status,201);
+  const login=await call("/api/contingencia/login",e,"POST",{cpf:OPER_CPF,senha:TEMP_PASSWORD});
+  const temp=login.headers.get("set-cookie").split(";")[0];
+  assert.equal((await call("/api/contingencia/senha",e,"POST",{senha_atual:TEMP_PASSWORD,nova_senha:ADMIN_PASSWORD},temp)).status,200);
+  const next=await call("/api/contingencia/login",e,"POST",{cpf:OPER_CPF,senha:ADMIN_PASSWORD});
+  assert.equal(next.result.usuario.perfil,"OPERACAO");
+  const op=next.headers.get("set-cookie").split(";")[0];
+  for(const [loja,sl] of [["MOOCA","12345670"],["CENTRAL_PLAZA","12345671"]]){
+   assert.equal((await call("/api/contingencia/cards",e,"POST",{numero_solicitacao:sl,placa:"ABC1D23",loja_codigo:loja},op)).status,201);
+   const cards=await call("/api/contingencia/cards?loja="+loja,e,"GET",null,op);
+   assert.equal(cards.result.total,1);
+   const id=cards.result.cards[0].id;
+   assert.equal((await call("/api/contingencia/finalizar/"+id,e,"POST",{},op)).status,200);
+  }
+  assert.equal((await call("/api/contingencia/produtividade",e,"GET",null,op)).result.hoje.total,2);
+  assert.equal((await call("/api/contingencia/funcionarios",e,"GET",null,op)).status,403);
+  assert.equal((await call("/api/contingencia/exportar",e,"GET",null,op)).status,403);
+  assert.equal((await call("/api/contingencia/funcionarios/atualizar",e,"POST",{id:created.result.funcionario.id,nome:"Operador duas lojas",cargo:"Lavador",loja_codigo:"MOOCA"},cookie)).status,200);
+  const relog=await call("/api/contingencia/login",e,"POST",{cpf:OPER_CPF,senha:ADMIN_PASSWORD});
+  const limited=relog.headers.get("set-cookie").split(";")[0];
+  assert.equal((await call("/api/contingencia/cards?loja=CENTRAL_PLAZA",e,"GET",null,limited)).status,403);
+ }finally{db.close();}
+});
