@@ -245,6 +245,42 @@ function displayCard(c){
  origem:c.origem,observacao:c.observacao,
  tempo_total_segundos:c.status==="CONCLUIDO"&&Number.isFinite(a)&&Number.isFinite(b)?Math.max(0,Math.floor((b-a)/1000)):null};
 }
+// Painel gerencial: periodos por finalizacao, nunca por recebimento.
+export function periodosProdutividade(data=new Date()){
+ const p=new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(data);
+ const part=k=>p.find(x=>x.type===k).value;
+ const hoje=part("year")+"-"+part("month")+"-"+part("day");
+ const somar=(dia,n)=>{const d=new Date(dia+"T12:00:00Z");d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);};
+ const weekday=new Date(hoje+"T12:00:00Z").getUTCDay();
+ const starts={hoje,semana:somar(hoje,-((weekday+6)%7)),quinzena:hoje.slice(0,8)+(Number(part("day"))<=15?"01":"16"),mes:hoje.slice(0,8)+"01"};
+ const utc=d=>new Date(d+"T00:00:00-03:00").toISOString();
+ return Object.fromEntries(Object.entries(starts).map(([k,v])=>[k,{inicio:v,fim:hoje,de:utc(v),ate:utc(somar(hoje,1))}]));
+}
+async function produtividade(env,u,url){
+ const filter=store(url,u);if(filter.erro)return filter.erro;
+ const periods=periodosProdutividade();
+ const code=filter.code;
+ const base=" FROM ct_solicitacoes WHERE status='CONCLUIDO' AND finalizada_em>=? AND finalizada_em<? AND (?='' OR loja_codigo=?)";
+ const tipo="COALESCE(NULLIF(TRIM(tipo_lavagem),''),'Não informado')";
+ const periodo=url.searchParams.get("periodo");
+ if(periodo!==null){
+  if(!Object.hasOwn(periods,periodo))return response({erro:"Periodo invalido."},400);
+  const pg=url.searchParams.get("pagina")||"1";
+  if(!/^\d{1,7}$/.test(pg)||Number(pg)<1)return response({erro:"Pagina invalida."},400);
+  const p=periods[periodo],args=[p.de,p.ate,code,code],limit=100,offset=(Number(pg)-1)*limit;
+  const count=await env.DB.prepare("SELECT COUNT(*) AS n"+base).bind(...args).first();
+  const result=await env.DB.prepare("SELECT id,numero_solicitacao,placa,loja_codigo,tipo_lavagem,status,recebida_em,finalizada_em,origem"+base+" ORDER BY finalizada_em DESC,id DESC LIMIT ? OFFSET ?").bind(...args,limit,offset).all();
+  return response({periodo,inicio:p.inicio,fim:p.fim,total:Number(count.n),pagina:Number(pg),por_pagina:limit,dados:result.results.map(displayCard)});
+ }
+ const resumo={};
+ for(const [key,p] of Object.entries(periods)){
+  const result=await env.DB.prepare("SELECT "+tipo+" AS nome,COUNT(*) AS quantidade"+base+" GROUP BY "+tipo+" ORDER BY quantidade DESC,nome").bind(p.de,p.ate,code,code).all();
+  const tipos=result.results.map(r=>({nome:r.nome,quantidade:Number(r.quantidade)}));
+  resumo[key]={inicio:p.inicio,fim:p.fim,total:tipos.reduce((n,t)=>n+t.quantidade,0),tipos};
+ }
+ const open=await env.DB.prepare("SELECT COUNT(*) AS n FROM ct_solicitacoes WHERE status='SOLICITACAO' AND (?='' OR loja_codigo=?)").bind(code,code).first();
+ return response({...resumo,abertas:Number(open.n),atualizado_em:now()});
+}
 async function listCards(env,u,url){
  const filter=store(url,u);if(filter.erro)return filter.erro;
  const aba=url.searchParams.get("aba")||"solicitacoes";
@@ -449,6 +485,7 @@ export async function contingenciaApi(r,env,url){
   if(path===PREFIX+"/funcionarios/status"&&r.method==="POST")return employeeToggle(r,env,u);
   if(path===PREFIX+"/funcionarios/atualizar"&&r.method==="POST")return employeeEdit(r,env,u);
   if(path===PREFIX+"/funcionarios/redefinir-senha"&&r.method==="POST")return employeeResetPassword(r,env,u);
+  if(path===PREFIX+"/produtividade"&&r.method==="GET")return produtividade(env,u,url);
   if(path===PREFIX+"/cards"&&r.method==="GET")return listCards(env,u,url);
   if(path===PREFIX+"/cards"&&r.method==="POST")return createCard(r,env,u);
   if(path===PREFIX+"/email/colar"&&r.method==="POST")return importEmail(r,env,u);
