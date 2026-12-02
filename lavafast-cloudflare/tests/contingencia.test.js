@@ -279,3 +279,35 @@ test("relay de email bloqueado ate secreto proprio; visual separado e validado",
   assert.match(client,/\/api\/contingencia\/cards/);
  }finally{db.close();}
 });
+
+test("painel gerencial contabiliza por finalizacao, sem limite de 300 e respeita lojas",async()=>{
+ const db=dbLocal();
+ try{
+  const {environment:e,cookie}=await admin(db);
+  const p="/api/contingencia/produtividade";
+  const dt=new Date().toISOString(),old="2000-01-01T00:00:00.000Z";
+  const insert=db.prepare("INSERT INTO ct_solicitacoes(id,numero_solicitacao,placa,loja_codigo,tipo_lavagem,status,recebida_em,finalizada_em,origem,criado_em,atualizado_em) VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+  for(let i=0;i<305;i++)insert.run("card-"+i,String(100000+i),"ABC1D23","MOOCA","Completa","CONCLUIDO",old,dt,"MANUAL",old,dt);
+  insert.run("central","200000","DEF2A34","CENTRAL_PLAZA","Simples","CONCLUIDO",old,dt,"MANUAL",old,dt);
+  insert.run("antigo","200001","GHI3A45","MOOCA","Completa","CONCLUIDO",old,old,"MANUAL",old,old);
+  insert.run("aberto","200002","JKL4A56","MOOCA","Completa","SOLICITACAO",dt,null,"MANUAL",dt,dt);
+  assert.equal((await call(p,e)).status,401);
+  const all=await call(p,e,"GET",null,cookie);assert.equal(all.status,200);
+  for(const k of ["hoje","semana","quinzena","mes"]){assert.equal(all.result[k].total,306);assert.equal(all.result[k].tipos.reduce((n,t)=>n+t.quantidade,0),306);}
+  assert.equal(all.result.abertas,1);
+  const one=await call(p+"?loja=MOOCA",e,"GET",null,cookie);assert.equal(one.result.hoje.total,305);
+  const detail=await call(p+"?periodo=hoje&loja=MOOCA&pagina=4",e,"GET",null,cookie);
+  assert.equal(detail.result.total,305);assert.equal(detail.result.dados.length,5);
+  assert.ok(detail.result.dados.every(c=>c.loja_codigo==="MOOCA"&&c.status==="CONCLUIDO"));
+  assert.equal((await call(p+"?periodo=ruim",e,"GET",null,cookie)).status,400);
+  assert.equal((await call(p+"?periodo=hoje&pagina=0",e,"GET",null,cookie)).status,400);
+  await call("/api/contingencia/funcionarios",e,"POST",{cpf:OPER_CPF,nome:"Operador Teste",cargo:"Lavador",loja_codigo:"MOOCA",senha_temporaria:TEMP_PASSWORD},cookie);
+  const login=await call("/api/contingencia/login",e,"POST",{cpf:OPER_CPF,senha:TEMP_PASSWORD});
+  const temp=login.headers.get("set-cookie").split(";")[0];
+  await call("/api/contingencia/senha",e,"POST",{senha_atual:TEMP_PASSWORD,nova_senha:ADMIN_PASSWORD},temp);
+  const next=await call("/api/contingencia/login",e,"POST",{cpf:OPER_CPF,senha:ADMIN_PASSWORD});
+  const op=next.headers.get("set-cookie").split(";")[0];
+  assert.equal((await call(p,e,"GET",null,op)).result.hoje.total,305);
+  assert.equal((await call(p+"?loja=CENTRAL_PLAZA",e,"GET",null,op)).status,403);
+ }finally{db.close();}
+});
