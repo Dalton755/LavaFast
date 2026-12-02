@@ -164,7 +164,7 @@ test("autorizacao Google recusa conta diferente da permitida",async()=>{
   mock.setWrongAccount();
   const res=await call(env,"/api/contingencia/gmail/callback?state="+state+"&code=autorizado");
   assert.equal(res.status,303);
-  assert.match(res.headers.get("location"),/gmail=erro/);
+  assert.equal(new URL(res.headers.get("location"),BASE).searchParams.get("gmail"),"CONTA_NAO_PERMITIDA");
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM ct_gmail_integracao").get().n,0);
  }finally{mock.restore();db.close();}
 });

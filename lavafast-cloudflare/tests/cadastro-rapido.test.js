@@ -32,7 +32,8 @@ function setup(){
   return {bind(...a){return {first:async()=>s.get(...a)||null,
    all:async()=>({results:s.all(...a)}),
    run:async()=>({meta:{changes:Number(s.run(...a).changes)}})}},
-   first:async()=>s.get()||null,all:async()=>({results:s.all()})};
+   first:async()=>s.get()||null,all:async()=>({results:s.all()}),
+   run:async()=>({meta:{changes:Number(s.run().changes)}})};
  }};
  return {db,env:{ENVIRONMENT:"homologacao",DB:D1,CT_BOOTSTRAP_SECRET:SETUP,CT_AUTH_PEPPER:PEPPER}};
 }
